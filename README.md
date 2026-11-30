@@ -251,6 +251,9 @@ parser := recipemd.NewParser(
 )
 ```
 
+For amount ranges (`*1-2 cups*`) and alternative amounts (`*1 cup, 125 g*`),
+see [Extensions (non-standard)](#extensions-non-standard).
+
 ### Scaling
 
 ```go
@@ -315,6 +318,11 @@ What you need to know:
   (often a `.md` file), so map it to your own URLs.
 - **Scale before rendering.** Call `Scale` or `ScaleForYield` first, on a
   `Clone()` if you need to keep the original.
+- **Extensions add fields.** With the [extensions](#extensions-non-standard)
+  on, a range's upper bound is in `Amount.Max` and an ingredient's alternative
+  amounts are in `Ingredient.AltAmounts`. Both are `nil` otherwise, so a
+  renderer that ignores them still works, but it shows only the lower bound
+  and the primary amount.
 
 [`examples/customhtml`](examples/customhtml) is a complete renderer built on
 `html/template`. It puts each tag in its own `<li>`, puts the unrounded factor
@@ -327,6 +335,80 @@ for (const el of document.querySelectorAll(".recipe [data-factor]")) {
   el.textContent = +(el.dataset.factor * scale).toFixed(2) + unit;
 }
 ```
+
+## Extensions (non-standard)
+
+Two opt-in extensions cover things the RecipeMD specification can't express.
+Both are off by default; without them, parsing, scaling and rendering follow
+the specification exactly.
+
+```go
+p := recipemd.NewParser(recipemd.WithRanges(), recipemd.WithIngredientAmountLists())
+```
+
+### Ranges: `WithRanges()`
+
+```markdown
+**4-6 servings**
+
+- *1-2 cups* flour
+- *1/2-3/4 tsp* cinnamon
+```
+
+A range is two numbers joined by **exactly one ASCII hyphen with no
+whitespace** on either side. Each side can be any number the specification
+allows: `1-2`, `1.5-2`, `1,5-2,5`, `1/2-3/4`, `1 1/2-2`, `½-1`.
+
+- The upper bound goes in `Amount.Max`; `Amount.Factor` is the lower bound.
+- A leading hyphen is still a negative sign: `-3` is negative, `2-3` is a
+  range. It applies to the lower bound only (`-1-2` is −1 to 2).
+- Only one hyphen is consumed: `1-2-3 cups` is the range 1–2 with the unit
+  `-3 cups`.
+- `6 - 7` and `6–7` (spaced, or an en dash) are not ranges.
+- Bound order isn't checked, and number syntax is unchanged: `1½` isn't a
+  number in RecipeMD (write `1 ½`), so `1-1½` is the range 1–1 with the unit
+  `½`.
+
+Ranges apply to ingredient amounts, yields, and `Parser.ParseAmountString`
+(the package-level `ParseAmountString` never parses ranges). `Scale` scales
+both bounds. `ScaleForYield` computes the factor from the **lower** bound of
+the matching yield (`4-6 servings` → 12 servings is a factor of 3) and
+returns an error if the target itself is a range.
+
+### Ingredient amount lists: `WithIngredientAmountLists()`
+
+```markdown
+- *1 cup, 125 g* flour
+- *1-2 cups, 125-250 g* sugar
+```
+
+An ingredient's amount may list several amounts, separated by the same comma
+rule yields use: a comma separates amounts unless a digit sits directly on both
+sides of it, so `*1,5 cups*` is still one amount. The amounts are
+**equivalent alternatives** for the same quantity, never a sum. The first is
+`Ingredient.Amount`; the rest are `Ingredient.AltAmounts`. `Scale` scales them
+all.
+
+### Rendering extensions
+
+`RenderMarkdown` writes ranges as `1-2` and alternatives as `*1 cup, 125 g*`,
+so parsing the output with the same options gives back the same recipe.
+`RenderHTML` shows ranges with an en dash and puts alternatives after the
+primary amount in `<span class="recipemd-amount-alts">`, so CSS can style or
+hide them. `RenderJSON` adds a `"max"` field to ranged amounts and an
+`"alt_amounts"` array to ingredients that have alternatives; neither appears
+otherwise.
+
+### Compatibility with other RecipeMD tools
+
+Files using these extensions are still valid RecipeMD, but other parsers read
+them differently. They take the first number as the amount and keep everything
+after it as the unit: `*1-2 cups, 125 g* flour` becomes 1 with the unit
+`-2 cups, 125 g`. Nothing is lost, but when scaling only that first number
+changes; the rest of the text stays as written.
+
+`Ingredient` now has a slice field, so `Ingredient` values can no longer be
+compared with `==` or used as map keys.
 
 ## Examples
 

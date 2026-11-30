@@ -20,6 +20,9 @@ func renderFuncMap(rounding int) template.FuncMap {
 			}
 			return a.Serialize(rounding)
 		},
+		"serializeIngredientAmounts": func(i Ingredient) string {
+			return i.serializeAmounts(rounding)
+		},
 		"serializeYields": func(yields []Amount) string {
 			s := make([]string, len(yields))
 			for i, y := range yields {

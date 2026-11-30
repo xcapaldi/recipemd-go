@@ -63,6 +63,18 @@
 //
 //	md := p.RenderMarkdown(recipe, 2) // deprecated
 //
+// # Extensions
+//
+// Two non-standard extensions are available as parser options, both off by
+// default. [WithRanges] parses ranges such as "1-2 cups" into [Amount.Factor]
+// (lower bound) and [Amount.Max] (upper bound). [WithIngredientAmountLists]
+// parses comma-separated ingredient amounts such as "*1 cup, 125 g* flour"
+// into [Ingredient.Amount] and [Ingredient.AltAmounts]; the amounts are
+// equivalent alternatives, not a sum. Other RecipeMD parsers read the extra
+// text as part of the unit, so only the first number scales there.
+//
+//	p := recipemd.NewParser(recipemd.WithRanges(), recipemd.WithIngredientAmountLists())
+//
 // # Custom renderers
 //
 // [Recipe.RenderHTML] is a simple reference renderer, not a configurable one.
@@ -79,6 +91,8 @@
 //   - [Amount.FormatFactor] rounds for display; FormatFactor(-1) gives full
 //     precision for machine-readable output.
 //   - Links are kept exactly as written in the source.
+//   - With the extensions on, [Amount].Max and [Ingredient].AltAmounts carry
+//     range upper bounds and alternative amounts; both are nil otherwise.
 //
 // The examples/customhtml program in the repository is a complete
 // html/template renderer that adds per-tag elements and data attributes for

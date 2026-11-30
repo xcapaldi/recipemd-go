@@ -89,7 +89,10 @@ const htmlIngredientsTmpl = `{{ if . -}}
 <ul class="recipemd-ingredient-list">
 {{ range . -}}
   <li class="recipemd-ingredient">
-    {{- if .Amount }}<em class="recipemd-amount">{{ serializeAmount .Amount }}</em> {{ end -}}
+    {{- if .Amount }}<em class="recipemd-amount">{{ serializeAmount .Amount }}</em>
+      {{- with .AltAmounts }}<span class="recipemd-amount-alts">
+        {{- range . }}, <em class="recipemd-amount recipemd-amount-alt">{{ serializeAmount . }}</em>{{ end -}}
+      </span>{{ end }} {{ end -}}
     {{- if .Link }}<a class="recipemd-ingredient-link" href="{{ deref .Link }}">{{ .Name }}</a>
     {{- else }}<span class="recipemd-ingredient-name">{{ .Name }}</span>{{ end }}
   </li>
@@ -119,6 +122,11 @@ const htmlGroupsTmpl = `{{ range . -}}
 // strings, are converted to HTML with a plain CommonMark processor unless
 // [WithGFMRendering] is supplied. Ingredient amounts are wrapped in <em> and
 // yields in <strong>, mirroring the emphasis encoding used in RecipeMD source.
+// Range amounts (see [WithRanges]) are shown with an en dash ("1–2 cups").
+// Alternative amounts (see [WithIngredientAmountLists]) follow the primary
+// amount inside <span class="recipemd-amount-alts">, each in an <em> with the
+// classes "recipemd-amount recipemd-amount-alt", so CSS can style or hide
+// them; the span is omitted when there are none.
 // All elements carry CSS class attributes with the prefix "recipemd-" for
 // styling.
 //
@@ -175,16 +183,24 @@ func htmlFuncMap(md goldmark.Markdown, rounding int) template.FuncMap {
 			}
 			return *s
 		},
-		"serializeAmount": func(a *Amount) string {
-			if a == nil {
-				return ""
+		// Ranges are shown with an en dash, the typographic range mark; the
+		// HTML is not meant to be parsed back.
+		"serializeAmount": func(a any) string {
+			switch a := a.(type) {
+			case *Amount:
+				if a == nil {
+					return ""
+				}
+				return a.serialize(rounding, "–")
+			case Amount:
+				return a.serialize(rounding, "–")
 			}
-			return a.Serialize(rounding)
+			return ""
 		},
 		"serializeYields": func(yields []Amount) string {
 			s := make([]string, len(yields))
 			for i, y := range yields {
-				s[i] = y.Serialize(rounding)
+				s[i] = y.serialize(rounding, "–")
 			}
 			return strings.Join(s, ", ")
 		},
