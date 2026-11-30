@@ -42,6 +42,48 @@ func WithGithubFormattedMarkdown() Option {
 	}
 }
 
+// WithRanges returns an [Option] that enables the non-standard range
+// extension for amounts.
+//
+// A range is two numbers joined by exactly one ASCII hyphen with no whitespace
+// on either side, such as "1-2 cups", "1/2-3/4 tsp" or "1 1/2-2 cups". Each
+// side may be any number form the RecipeMD specification allows. The upper
+// bound is stored in [Amount.Max]. A leading hyphen is still a negative sign
+// and applies to the lower bound only ("-1-2" is -1 to 2). Spaced or en-dash
+// forms ("6 - 7", "6–7") are not ranges, and the order of the bounds is not
+// checked.
+//
+// The extension applies to ingredient amounts, yields and
+// [Parser.ParseAmountString]. Parsers that do not support it read "1-2 cups"
+// as the number 1 with the unit "-2 cups".
+func WithRanges() Option { return func(p *Parser) { p.ranges = true } }
+
+// WithIngredientAmountLists returns an [Option] that enables the non-standard
+// amount list extension for ingredients.
+//
+// The emphasized amount of an ingredient may hold several comma-separated
+// amounts, split by the same rule as yields: a comma separates amounts unless
+// a digit sits directly on both sides of it (a decimal comma such as "1,5").
+// The amounts are equivalent alternatives for the same quantity, never a sum:
+// "*1 cup, 125 g* flour" means one cup, or equivalently 125 g. The first
+// amount is stored in [Ingredient.Amount] and the others in
+// [Ingredient.AltAmounts].
+//
+// Parsers that do not support it read "*1 cup, 125 g*" as the number 1 with
+// the unit "cup, 125 g".
+func WithIngredientAmountLists() Option { return func(p *Parser) { p.amountLists = true } }
+
+// parseOptions carries the parser settings that the parsing helpers need.
+type parseOptions struct {
+	skipCheckbox bool
+	ranges       bool
+	amountLists  bool
+}
+
+func (p *Parser) parseOptions() parseOptions {
+	return parseOptions{skipCheckbox: p.hasTaskList, ranges: p.ranges, amountLists: p.amountLists}
+}
+
 // Parser parses RecipeMD documents into [Recipe] values.
 //
 // Create a Parser with [NewParser]. A single Parser instance is safe to reuse
@@ -58,13 +100,17 @@ type Parser struct {
 	// before parsing. Set via [WithFrontmatter].
 	Frontmatter        bool
 	hasTaskList        bool
+	ranges             bool
+	amountLists        bool
 	goldmarkProcessor  goldmark.Markdown
 	goldmarkExtensions []goldmark.Extender
 }
 
 // NewParser creates a new Parser, applying any supplied options.
 //
-// Available options are [WithFrontmatter] and [WithGithubFormattedMarkdown].
+// Available options are [WithFrontmatter], [WithGithubFormattedMarkdown],
+// and the non-standard extensions [WithRanges] and
+// [WithIngredientAmountLists].
 // If no options are provided a plain CommonMark parser is used.
 //
 //	p := recipemd.NewParser(recipemd.WithFrontmatter())
@@ -184,7 +230,7 @@ func (p *Parser) Parse(r io.Reader) (*Recipe, error) {
 				if err != nil {
 					return nil, newParseError(source, nodeStartOffset(c), err.Error())
 				}
-				yields, yieldErrs := parseYields(yieldsText)
+				yields, yieldErrs := parseYieldsWith(yieldsText, p.ranges)
 				if yieldErrs != nil {
 					errs = errors.Join(errs, newParseError(source, nodeStartOffset(c), yieldErrs.Error()))
 				}
@@ -236,8 +282,8 @@ func (p *Parser) Parse(r io.Reader) (*Recipe, error) {
 		break
 	}
 	var listErrs, groupErrs error
-	c, listErrs = parseIngredientList(c, source, &recipe.Ingredients, p.hasTaskList)
-	c, groupErrs = parseIngredientGroup(c, source, &recipe.IngredientGroups, 0, p.hasTaskList)
+	c, listErrs = parseIngredientList(c, source, &recipe.Ingredients, p.parseOptions())
+	c, groupErrs = parseIngredientGroup(c, source, &recipe.IngredientGroups, 0, p.parseOptions())
 	errs = errors.Join(errs, listErrs, groupErrs)
 
 	// --- Second thematic break (optional) → instructions ---
@@ -306,7 +352,7 @@ func parseIngredientGroup(
 	source []byte,
 	groups *[]IngredientGroup,
 	parentLevel int,
-	skipCheckbox bool,
+	opts parseOptions,
 ) (ast.Node, error) {
 	var errs error
 	for {
@@ -330,8 +376,8 @@ func parseIngredientGroup(
 		c = c.NextSibling()
 		var listErrs, groupErrs error
 		if c != nil {
-			c, listErrs = parseIngredientList(c, source, &g.Ingredients, skipCheckbox)
-			c, groupErrs = parseIngredientGroup(c, source, &g.IngredientGroups, l, skipCheckbox)
+			c, listErrs = parseIngredientList(c, source, &g.Ingredients, opts)
+			c, groupErrs = parseIngredientGroup(c, source, &g.IngredientGroups, l, opts)
 		}
 		errs = errors.Join(errs, listErrs, groupErrs)
 		*groups = append(*groups, g)
@@ -349,7 +395,7 @@ func parseIngredientList(
 	c ast.Node,
 	source []byte,
 	ingredients *[]Ingredient,
-	skipCheckbox bool,
+	opts parseOptions,
 ) (ast.Node, error) {
 	var errs error
 	for {
@@ -367,7 +413,7 @@ func parseIngredientList(
 
 		// 2. Collect ingredients
 		for {
-			ing, err := parseIngredient(c, source, skipCheckbox)
+			ing, err := parseIngredient(c, source, opts)
 			if err != nil {
 				offset, _ := getRecursiveSourceBounds(c, source)
 				if offset < 0 {
@@ -389,7 +435,7 @@ func parseIngredientList(
 
 // parseIngredient parses a block c into an ingredient.
 // See: https://recipemd.org/specification.html#parsing-an-ingredient
-func parseIngredient(c ast.Node, source []byte, skipCheckbox bool) (Ingredient, error) {
+func parseIngredient(c ast.Node, source []byte, opts parseOptions) (Ingredient, error) {
 	// 1. Examine c: If c is a list item, enter c
 	li, ok := c.(*ast.ListItem)
 	if !ok {
@@ -399,6 +445,7 @@ func parseIngredient(c ast.Node, source []byte, skipCheckbox bool) (Ingredient, 
 
 	// 2. Let a be the amount, set to unset
 	var a *Amount
+	var alts []Amount
 	// 3. Let n be the name, set to empty string
 	n := ""
 	// 4. Let l be a link, set to unset
@@ -416,7 +463,7 @@ func parseIngredient(c ast.Node, source []byte, skipCheckbox bool) (Ingredient, 
 	} else if tb, ok := c.(*ast.TextBlock); ok {
 		firstInline = tb.FirstChild()
 	}
-	if skipCheckbox && firstInline != nil && firstInline.Kind() == east.KindTaskCheckBox {
+	if opts.skipCheckbox && firstInline != nil && firstInline.Kind() == east.KindTaskCheckBox {
 		firstInline = firstInline.NextSibling()
 		// skip whitespace text node after checkbox
 		if t, ok := firstInline.(*ast.Text); ok && strings.TrimSpace(string(t.Value(source))) == "" {
@@ -437,11 +484,14 @@ func parseIngredient(c ast.Node, source []byte, skipCheckbox bool) (Ingredient, 
 			if err != nil {
 				return Ingredient{}, err
 			}
-			amt, err := parseAmount(emText)
+			amts, err := parseIngredientAmounts(emText, opts)
 			if err != nil {
 				return Ingredient{}, err
 			}
-			a = &amt
+			a = &amts[0]
+			if len(amts) > 1 {
+				alts = amts[1:]
+			}
 			// Let r be the remaining contents of c after the emphasis
 			afterAmount = em.NextSibling()
 			r = extractInlineSequenceText(afterAmount, source)
@@ -481,7 +531,34 @@ func parseIngredient(c ast.Node, source []byte, skipCheckbox bool) (Ingredient, 
 		return Ingredient{}, fmt.Errorf("ingredient must have a name")
 	}
 
-	return Ingredient{Amount: a, Name: n, Link: l}, nil
+	return Ingredient{Amount: a, AltAmounts: alts, Name: n, Link: l}, nil
+}
+
+// parseIngredientAmounts parses the emphasized amount text of an ingredient.
+// It always returns at least one amount. With the amount list extension on,
+// the text is split like yields and every part after the first is an
+// alternative amount; otherwise the whole text is a single amount.
+func parseIngredientAmounts(s string, opts parseOptions) ([]Amount, error) {
+	parts := []string{s}
+	if opts.amountLists {
+		if split := splitList(s); len(split) > 1 {
+			parts = split
+		}
+	}
+	amounts := make([]Amount, 0, len(parts))
+	var errs error
+	for _, part := range parts {
+		amt, err := parseAmountWith(part, opts.ranges)
+		if err != nil {
+			errs = errors.Join(errs, err)
+			continue
+		}
+		amounts = append(amounts, amt)
+	}
+	if errs != nil {
+		return nil, errs
+	}
+	return amounts, nil
 }
 
 // extractInlineSequenceText extracts text from a sequence of sibling inline nodes,
@@ -588,13 +665,30 @@ func findSingleLink(start ast.Node, source []byte) *linkInfo {
 //
 // ParseAmountString returns an error if a unit is present without a numeric
 // value, or if the input cannot be parsed as any recognised format.
+//
+// ParseAmountString never parses ranges; use [Parser.ParseAmountString] on a
+// parser created with [WithRanges] for that.
 func ParseAmountString(s string) (Amount, error) {
 	return parseAmount(s)
 }
 
-// parseAmount parses an amount string into value and unit.
-// See: https://recipemd.org/specification.html#parsing-an-amount
+// ParseAmountString parses a human-readable amount string into an [Amount],
+// like the package-level [ParseAmountString], but honouring the parser's
+// options: with [WithRanges], "4-6 servings" gives Factor=4, Max=6.
+func (p *Parser) ParseAmountString(s string) (Amount, error) {
+	return parseAmountWith(s, p.ranges)
+}
+
+// parseAmount parses an amount string into value and unit, without extensions.
 func parseAmount(s string) (Amount, error) {
+	return parseAmountWith(s, false)
+}
+
+// parseAmountWith parses an amount string into value and unit. When ranges is
+// true, a number directly followed by "-" and a second number (no whitespace
+// either side) is a range, and the second number becomes [Amount.Max].
+// See: https://recipemd.org/specification.html#parsing-an-amount
+func parseAmountWith(s string, ranges bool) (Amount, error) {
 	// 1. Trim whitespace at beginning
 	s = strings.TrimLeftFunc(s, unicode.IsSpace)
 
@@ -607,9 +701,39 @@ func parseAmount(s string) (Amount, error) {
 	}
 
 	// 3. Let v be a number, set to unset
-	var v *float64
-	var remaining string
+	v, remaining := parseNumber(s)
 
+	// Extension: range. Exactly one hyphen, glued to both numbers.
+	var maxV *float64
+	if ranges && v != nil && strings.HasPrefix(remaining, "-") {
+		if m, rest := parseNumber(remaining[1:]); m != nil {
+			maxV, remaining = m, rest
+		}
+	}
+
+	// 4. Let u be remainder, stripped of whitespace
+	u := strings.TrimSpace(remaining)
+	var unit *string
+	if u != "" {
+		unit = &u
+	}
+
+	// 5. Return result
+	if v != nil {
+		val := *v
+		if negative {
+			val = -val
+		}
+		return Amount{Factor: val, Max: maxV, Unit: unit}, nil
+	} else if unit != nil {
+		return Amount{}, fmt.Errorf("unit without value: %q", s)
+	}
+	return Amount{}, nil
+}
+
+// parseNumber parses an unsigned number at the very start of s in any form the
+// specification allows, returning nil and s unchanged when there is none.
+func parseNumber(s string) (v *float64, remaining string) {
 	// Try improper fraction: a w+ b w* / w* c
 	v, remaining = parseImproperFraction(s)
 	// Try improper with vulgar: a w+ b (vulgar)
@@ -632,25 +756,7 @@ func parseAmount(s string) (Amount, error) {
 	if v == nil {
 		v, remaining = parseIntegerNumber(s)
 	}
-
-	// 4. Let u be remainder, stripped of whitespace
-	u := strings.TrimSpace(remaining)
-	var unit *string
-	if u != "" {
-		unit = &u
-	}
-
-	// 5. Return result
-	if v != nil {
-		val := *v
-		if negative {
-			val = -val
-		}
-		return Amount{Factor: val, Unit: unit}, nil
-	} else if unit != nil {
-		return Amount{}, fmt.Errorf("unit without value: %q", s)
-	}
-	return Amount{}, nil
+	return v, remaining
 }
 
 // parseImproperFraction parses "a b/c" (e.g., "1 1/2")
@@ -990,7 +1096,9 @@ func isOnlyEmphasis(p *ast.Paragraph, level emphasisLevel) (*ast.Emphasis, bool)
 	return em, true
 }
 
-// splitList splits on commas but not decimal commas (digit,digit).
+// splitList splits on commas but not decimal commas (digit,digit). It is
+// shared by tags, yields and, with [WithIngredientAmountLists], ingredient
+// amounts.
 func splitList(list string) []string {
 	parts := make([]string, 0, strings.Count(list, ",")+1)
 	var start, search int
@@ -1023,9 +1131,13 @@ func parseTags(s string) []string {
 	return splitList(s)
 }
 
-func parseYields(s string) (yields []Amount, errs error) {
+func parseYields(s string) ([]Amount, error) {
+	return parseYieldsWith(s, false)
+}
+
+func parseYieldsWith(s string, ranges bool) (yields []Amount, errs error) {
 	for _, yield := range splitList(s) {
-		amount, err := parseAmount(yield)
+		amount, err := parseAmountWith(yield, ranges)
 		if err != nil {
 			errs = errors.Join(errs, err)
 			continue
