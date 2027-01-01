@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -143,7 +144,10 @@ func (p *Parser) Parse(r io.Reader) (*Recipe, error) {
 	}
 	recipe.Title = title
 
-	_, titleLineEnd := getDirectLineBounds(h)
+	titleLineStart, titleLineEnd := getDirectLineBounds(h)
+	if titleLineStart < 0 {
+		return nil, newParseError(source, 0, "recipe must have a title")
+	}
 	descStart := skipSetextUnderline(source, titleLineEnd)
 	c = c.NextSibling()
 
@@ -643,6 +647,9 @@ func parseAmount(s string) (Amount, error) {
 	// 5. Return result
 	if v != nil {
 		val := *v
+		if math.IsInf(val, 0) || math.IsNaN(val) {
+			return Amount{}, fmt.Errorf("number out of range: %q", s)
+		}
 		if negative {
 			val = -val
 		}
@@ -855,9 +862,10 @@ func parseIntegerNumber(s string) (*float64, string) {
 
 // mustParseFloat parses a string to float64, panicking on error.
 // Only use when input is pre-validated to contain valid numeric characters.
+// A number too large for a float64 becomes infinite, which [parseAmount] rejects.
 func mustParseFloat(s string) float64 {
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		panic(fmt.Sprintf("mustParseFloat: invalid input %q: %v", s, err))
 	}
 	return v

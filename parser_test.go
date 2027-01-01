@@ -3,7 +3,9 @@ package recipemd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -213,6 +215,9 @@ func TestParseAmountString(t *testing.T) {
 		{"unit only", "cups", 0, nil, true},
 		{"empty string", "", 0, nil, false},
 		{"fraction spaces", "1 / 2", 0.5, nil, false},
+		{"integer out of range", strings.Repeat("9", 400), 0, nil, true},
+		{"decimal out of range", strings.Repeat("9", 400) + ".5 g", 0, nil, true},
+		{"fraction out of range", strings.Repeat("9", 400) + "/" + strings.Repeat("9", 400), 0, nil, true},
 		{"zero denominator falls to integer", "1/0", 1, new("/0"), false},
 	}
 	for _, tt := range tests {
@@ -413,6 +418,17 @@ func TestParse(t *testing.T) {
 		_, err := NewParser().Parse(bytes.NewReader([]byte("")))
 		if err == nil {
 			t.Fatal("expected error for empty input")
+		}
+	})
+
+	t.Run("empty title", func(t *testing.T) {
+		t.Parallel()
+		for _, input := range []string{"# \n", "#\n\n---\n\n- salt\n", "\n# #\n\ntext\n"} {
+			_, err := NewParser().Parse(strings.NewReader(input))
+			var pe *ParseError
+			if !errors.As(err, &pe) {
+				t.Errorf("Parse(%q) error = %v, want a *ParseError", input, err)
+			}
 		}
 	})
 
