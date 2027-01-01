@@ -217,7 +217,7 @@ func (p *Parser) Parse(r io.Reader) (*Recipe, error) {
 	if c == nil || c.Kind() != ast.KindThematicBreak {
 		return nil, newParseError(source, lastPreBreakEnd, "missing thematic break divider")
 	}
-	firstBreakPos := findDashLine(source, lastPreBreakEnd)
+	firstBreakPos := lineStart(source, c.Pos())
 
 	// Build description: source from after title to first break, minus tags/yields.
 	if firstBreakPos > descStart {
@@ -246,8 +246,7 @@ func (p *Parser) Parse(r io.Reader) (*Recipe, error) {
 
 	// --- Second thematic break (optional) → instructions ---
 	if c != nil && c.Kind() == ast.KindThematicBreak {
-		breakPos := findDashLine(source, firstBreakPos+1)
-		breakEnd := skipLine(source, breakPos)
+		breakEnd := skipLine(source, c.Pos())
 		instructions := strings.Trim(string(source[breakEnd:]), "\n")
 		if instructions != "" {
 			recipe.Instructions = &instructions
@@ -260,31 +259,9 @@ func (p *Parser) Parse(r io.Reader) (*Recipe, error) {
 	return recipe, nil
 }
 
-// findDashLine finds the byte offset of the first line of 3+ dashes at or
-// after minPos, aligning to line boundaries.
-func findDashLine(source []byte, minPos int) int {
-	pos := minPos
-	if pos > 0 && pos < len(source) && source[pos-1] != '\n' {
-		for pos < len(source) && source[pos] != '\n' {
-			pos++
-		}
-		if pos < len(source) {
-			pos++
-		}
-	}
-	for pos < len(source) {
-		lineStart := pos
-		lineEnd := lineStart
-		for lineEnd < len(source) && source[lineEnd] != '\n' {
-			lineEnd++
-		}
-		line := bytes.TrimSpace(source[lineStart:lineEnd])
-		if len(line) >= 3 && len(bytes.Trim(line, "-")) == 0 {
-			return lineStart
-		}
-		pos = lineEnd + 1
-	}
-	return -1
+// lineStart returns the byte offset of the start of the line that contains pos.
+func lineStart(source []byte, pos int) int {
+	return bytes.LastIndexByte(source[:pos], '\n') + 1
 }
 
 // skipLine returns the byte offset just past the newline at pos.
