@@ -762,26 +762,38 @@ func TestExcludeRangesFromSource(t *testing.T) {
 	}
 }
 
-func TestFindDashLine(t *testing.T) {
+func TestParse_Dividers(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
-		source string
-		minPos int
-		want   int
+		first  string
+		second string
 	}{
-		{"at start", "---\ntext", 0, 0},
-		{"after text", "text\n---\n", 0, 5},
-		{"min skips first", "---\n---\n", 4, 4},
-		{"no dashes", "text\nmore\n", 0, -1},
-		{"requires 3 dashes", "--\n---\n", 0, 3},
+		{"dashes", "---", "---"},
+		{"asterisks", "***", "***"},
+		{"underscores", "___", "_____"},
+		{"spaced", "- - -", "* * *"},
+		{"indented", "   ***", " ---"},
+		{"asterisks then dashes", "***", "---"},
+		{"dashes then asterisks", "---", "***"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := findDashLine([]byte(tt.source), tt.minPos)
-			if got != tt.want {
-				t.Errorf("got %d, want %d", got, tt.want)
+			input := "# Title\n\nDescription.\n\n" + tt.first +
+				"\n\nSauce\n---\n\n- salt\n\n" + tt.second + "\n\nStep 1.\n\n---\n\nStep 2.\n"
+			r, err := NewParser().Parse(strings.NewReader(input))
+			if err != nil {
+				t.Fatalf("Parse error: %v", err)
+			}
+			if r.Description == nil || *r.Description != "Description." {
+				t.Errorf("Description = %v, want %q", r.Description, "Description.")
+			}
+			if len(r.IngredientGroups) != 1 || r.IngredientGroups[0].Title != "Sauce" || len(r.LeafIngredients()) != 1 {
+				t.Errorf("IngredientGroups = %+v", r.IngredientGroups)
+			}
+			if want := "Step 1.\n\n---\n\nStep 2."; r.Instructions == nil || *r.Instructions != want {
+				t.Errorf("Instructions = %v, want %q", r.Instructions, want)
 			}
 		})
 	}
