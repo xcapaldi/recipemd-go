@@ -1,8 +1,8 @@
 package recipemd
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -93,11 +93,10 @@ type (
 // receive a human-readable value rather than a raw float64. The unit field is
 // always present, set to null when [Amount.Unit] is nil.
 func (a Amount) MarshalJSON() ([]byte, error) {
-	s := a.FormatFactor(3)
-	if a.Unit != nil {
-		return fmt.Appendf([]byte{}, `{"factor":%q,"unit":%q}`, s, *a.Unit), nil
-	}
-	return fmt.Appendf([]byte{}, `{"factor":%q,"unit":null}`, s), nil
+	return json.Marshal(struct {
+		Factor string  `json:"factor"`
+		Unit   *string `json:"unit"`
+	}{a.FormatFactor(3), a.Unit})
 }
 
 // FormatFactor formats the numeric factor as a decimal string.

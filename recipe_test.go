@@ -15,6 +15,8 @@ func TestAmount_MarshalJSON(t *testing.T) {
 		{"integer no unit", Amount{Factor: 3, Unit: nil}, `{"factor":"3","unit":null}`},
 		{"decimal no unit", Amount{Factor: 1.5, Unit: nil}, `{"factor":"1.5","unit":null}`},
 		{"with unit", Amount{Factor: 2, Unit: new("cups")}, `{"factor":"2","unit":"cups"}`},
+		{"quotes in unit", Amount{Factor: 1, Unit: new(`"big" \ cup`)}, `{"factor":"1","unit":"\"big\" \\ cup"}`},
+		{"control character in unit", Amount{Factor: 1, Unit: new("cup\x01")}, `{"factor":"1","unit":"cup\u0001"}`},
 		{"rounds to 3 decimals", Amount{Factor: 1.0 / 3.0, Unit: nil}, `{"factor":"0.333","unit":null}`},
 	}
 	for _, tt := range tests {
@@ -28,6 +30,21 @@ func TestAmount_MarshalJSON(t *testing.T) {
 				t.Errorf("got %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAmount_MarshalJSON_InvalidUTF8(t *testing.T) {
+	t.Parallel()
+	data, err := json.Marshal(Amount{Factor: 1, Unit: new("cup\xff")})
+	if err != nil {
+		t.Fatalf("MarshalJSON error: %v", err)
+	}
+	var got struct{ Unit string }
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("Unmarshal error: %v", err)
+	}
+	if want := "cup\ufffd"; got.Unit != want {
+		t.Errorf("Unit = %q, want %q", got.Unit, want)
 	}
 }
 
